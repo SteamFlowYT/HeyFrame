@@ -70,8 +70,10 @@ class RecognitionTests(unittest.TestCase):
         r = Recognizer(object(), SimulatedVosk, calls.append, clock=lambda: clock[0])
         for _ in range(5):
             r.feed(b'hey frame portal quote')
-        self.assertEqual(r.state, 'command')
-        self.assertTrue(r.has_command_voice, 'Preroll must flag one-breath speech')
+        self.assertEqual(r.state, 'wake')
+        r.feed(b'hey frame portal quote|end')
+        self.assertEqual(r.state, 'wake')  # one-breath command immediately handled
+        self.assertEqual(calls, ['portal quote'], 'Preroll must preserve one-breath speech')
         clock[0] = 1.2
         r.feed(b'')
         self.assertEqual(calls, ['portal quote'])
@@ -83,6 +85,7 @@ class RecognitionTests(unittest.TestCase):
         r = Recognizer(object(), SimulatedVosk, calls.append, clock=lambda: clock[0])
         for _ in range(5):
             r.feed(b'hey frame sarcastic mode')
+        r.feed(b'hey frame sarcastic mode|end')
         clock[0] = 1.2
         r.feed(b'')
         self.assertEqual(calls, ['sarcastic mode'])
@@ -94,6 +97,7 @@ class RecognitionTests(unittest.TestCase):
         r = Recognizer(object(), SimulatedVosk, calls.append, clock=lambda: clock[0])
         for _ in range(5):
             r.feed(b'hey frame set a timer for five minutes')
+        r.feed(b'hey frame set a timer for five minutes|end')
         clock[0] = 1.2
         r.feed(b'')
         self.assertEqual(calls, ['set a timer for five minutes'])
@@ -106,6 +110,8 @@ class RecognitionTests(unittest.TestCase):
             recognizer.feed(b'hey frame')
         self.assertEqual(recognizer.state, 'wake')
         recognizer.feed(b'hey frame')
+        self.assertEqual(recognizer.state, 'wake')
+        recognizer.feed(b'hey frame|end')
         self.assertEqual(recognizer.state, 'command')
 
     def test_silence_never_activates(self):
@@ -127,6 +133,7 @@ class RecognitionTests(unittest.TestCase):
             r = Recognizer(object(), SimulatedVosk, calls.append, clock=lambda: clock[0])
             for _ in range(5):
                 r.feed(b'hey frame portal quote')
+            r.feed(b'hey frame portal quote|end')
             clock[0] = 1.2
             r.feed(b'')
         warning.assert_not_called()
