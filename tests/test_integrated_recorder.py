@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1] / 'src'
 sys.path.insert(0, str(SRC))
-from embedded_recorder import IntegratedRecorder, recorder_settings
+from embedded_recorder import IntegratedRecorder, recorder_settings, save_recorder_settings
 from dashboard import DashboardSocket
 from recording import request as recorder_request, recorder_socket
 
@@ -178,6 +178,40 @@ class RecorderTests(unittest.TestCase):
             finally:
                 server.close()
             self.assertFalse(path.exists())
+
+    def test_dashboard_socket_rejects_competing_live_instance(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)/'dashboard.sock'
+            first = DashboardSocket(path)
+            try:
+                initial = path.stat().st_ino
+                with self.assertRaisesRegex(RuntimeError,'already running'):
+                    DashboardSocket(path)
+                self.assertEqual(path.stat().st_ino, initial)
+                response = []
+                def client():
+                    response.append(recorder_request('status',path))
+                worker=threading.Thread(target=client)
+                worker.start()
+                worker.join(timeout=0.01)
+                first.poll(lambda _: 'No recording in progress.')
+                worker.join(timeout=2)
+                self.assertEqual(response,['No recording in progress.'])
+            finally:
+                first.close()
+
+    def test_saves_own_preferences_without_changing_old_recorder(self):
+        with tempfile.TemporaryDirectory() as td:
+            directory=Path(td)
+            old=directory/'legacy.ini'
+            old.write_text('[recorder]\\nshape=16:9\\nmic=0\\n')
+            settings={'shape':'raw','eye':'right','mic':True,'hud':False,'height':5}
+            new=directory/'hey-frame.ini'
+            save_recorder_settings(settings,new)
+            self.assertEqual(recorder_settings(new,old),settings)
+            self.assertIn('mic=0',old.read_text())
+            self.assertEqual(new.stat().st_mode & 0o777, 0o600)
+            self.assertNotEqual(new.read_bytes(),old.read_bytes())
 
     def test_internal_socket_path_not_separate_sfrecorder(self):
         self.assertIn('hey-frame', str(recorder_socket()))
