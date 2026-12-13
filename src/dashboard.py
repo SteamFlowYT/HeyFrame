@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Dedicated Hey Frame SteamVR dashboard tab, independent of SFRecorder's tab.
+"""Single Hey Frame SteamVR dashboard for voice and integrated recording.
 
-Runs via the existing SFRecorder isolated Python (which has pyopenvr and Pillow
-with the ARM64 Valve OpenVR loader). On/off buttons invoke the safe Hey Frame
-CLI. No evdev/uinput, no global volume mutations, no controller spoofing.
+Uses Hey Frame's own Python virtualenv and ARM64 OpenVR loader. Controls one
+bundled Rust recorder engine with a private socket, without another dashboard
+service. No evdev/uinput, global volume changes, or controller spoofing.
 """
 from __future__ import annotations
 import ctypes
@@ -24,7 +24,6 @@ from glados_mode import get_mode
 
 APP_KEY = 'steamflow.heyframe.dashboard'
 BIN = Path.home() / '.local' / 'bin' / 'hey-frame'
-SYSPY = Path.home() / '.local' / 'share' / 'sfrecorder' / 'venv' / 'bin' / 'python'
 SHEET_DIR = Path.home() / '.local' / 'share' / 'hey-frame-v3'
 
 
@@ -104,13 +103,24 @@ class DashboardSocket:
             old = self.path.lstat()
             if not stat.S_ISSOCK(old.st_mode) or old.st_uid != os.getuid():
                 raise RuntimeError('Unsafe existing dashboard socket')
-            self.path.unlink()
+            # Do not steal a live listener's socket: that would silently split
+            # one recording session across two UI/controller processes.
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.15)
+                    probe.connect(str(self.path))
+            except OSError:
+                # A stale socket from a crashed dashboard can be cleared.
+                self.path.unlink()
+            else:
+                raise RuntimeError('Another Hey Frame dashboard is already running')
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             self.server.bind(str(self.path))
             self.path.chmod(0o600)
             self.server.listen(4)
             self.server.setblocking(False)
+            self._socket_inode = self.path.stat().st_ino
         except Exception:
             self.server.close()
             raise
@@ -135,7 +145,7 @@ class DashboardSocket:
     def close(self):
         self.server.close()
         try:
-            if self.path.is_socket():
+            if self.path.is_socket() and self.path.stat().st_ino == self._socket_inode:
                 self.path.unlink()
         except OSError:
             pass
