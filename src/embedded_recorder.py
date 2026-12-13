@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import threading
 import time
+import tempfile
 
 LOG = logging.getLogger('heyframe.recorder')
 MIN_START_FREE = 1024 ** 3
@@ -83,6 +84,33 @@ def recorder_settings(path: Path | None = None, fallback: Path | None = None) ->
                 hud=hud not in ('0', 'false', 'off'),
                 mic=mic in ('1', 'true', 'on'),
                 height=max(-30, min(30, height)))
+
+def save_recorder_settings(settings: dict, path: Path | None = None) -> None:
+    """Atomically save recorder-only settings. Never overwrite SFRecorder data."""
+    target = path or config_path()
+    if target.is_symlink():
+        raise ValueError('Refusing to overwrite a symlinked recorder config')
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    cfg = configparser.ConfigParser()
+    cfg['recorder'] = {
+        'shape': settings['shape'], 'eye': settings['eye'],
+        'mic': '1' if settings['mic'] else '0',
+        'hud': '1' if settings['hud'] else '0',
+        'height': str(settings['height']),
+    }
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
+                                         prefix='.recorder-', dir=target.parent,
+                                         delete=False) as out:
+            temp = Path(out.name)
+            cfg.write(out)
+        temp.chmod(0o600)
+        temp.replace(target)
+    finally:
+        if temp is not None and temp.exists():
+            temp.unlink()
+
 
 def _free_space(folder: Path) -> int | None:
     try:
@@ -151,6 +179,27 @@ class IntegratedRecorder:
             return True
         except (BrokenPipeError, OSError, ValueError):
             return False
+
+    def toggle_option(self, option: str) -> str:
+        """Change one explicitly supported option while the engine is idle."""
+        if self.active:
+            return 'Finish and save the current recording before changing settings.'
+        values = dict(self.settings)
+        if option == 'shape':
+            values['shape'] = 'raw' if values['shape'] == '16:9' else '16:9'
+        elif option == 'eye':
+            values['eye'] = {'auto': 'left', 'left': 'right', 'right': 'auto'}[values['eye']]
+        elif option in ('mic', 'hud'):
+            values[option] = not values[option]
+        else:
+            return 'Unsupported recorder setting.'
+        try:
+            save_recorder_settings(values)
+        except (OSError, ValueError):
+            return 'Unable to save recorder settings.'
+        self.settings = values
+        self._notice = f'Recorder {option} setting updated.'
+        return self._notice
 
     def start(self) -> str:
         self.poll()
