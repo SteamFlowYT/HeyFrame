@@ -126,11 +126,12 @@ class Recognizer:
     """
     def __init__(self, model, factory: Callable, on_command: Callable[[str], None],
                  clock=time.monotonic, min_wake_hits=5, silence_level=175,
-                 strict_wake=True, cooldown_seconds=3.0):
+                 strict_wake=True, cooldown_seconds=3.0, min_voice_frames=4):
         self.model, self.factory, self.on_command, self.clock = model, factory, on_command, clock
         self.min_wake_hits = min_wake_hits
         self.silence_level = silence_level
         self.strict_wake = strict_wake
+        self.min_voice_frames = max(1, int(min_voice_frames))
         self.cooldown_seconds = max(0.0, float(cooldown_seconds))
         self.cooldown_until = 0.0
         self.history = deque(maxlen=35)  # at most 3.5 s, no disks
@@ -214,7 +215,7 @@ class Recognizer:
             phrase = recognized(verifier.FinalResult(), 'text')
             if phrase:
                 transcripts.append(phrase)
-            return any(re.match(r'^(?:hey|hay) frame\\b', text) for text in transcripts)
+            return any(re.match(r'^(?:hey|hay) frame\b', text) for text in transcripts)
         except (OSError, ValueError, RuntimeError, TypeError):
             return False
 
@@ -297,7 +298,7 @@ class Recognizer:
                 final = phrase
                 viable = (WAKE.fullmatch(final) is not None
                           and self.max_wake_hits >= self.min_wake_hits
-                          and self.wake_voice_samples >= 4)
+                          and self.wake_voice_samples >= self.min_voice_frames)
                 if viable and self._verify_wake():
                     self._activate()
                 else:
