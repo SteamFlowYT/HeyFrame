@@ -8,7 +8,7 @@ REPO="SteamFlowYT/HeyFrame"
 # development branch installs are opt-in and never automatic.
 REF="${HEY_FRAME_REF:-main}"
 case "$REF" in
-  main|optimize-v0.6.4) : ;;
+  main|optimize-v0.6.4|integrated-recorder-v0.7.0) : ;;
   *) printf 'Unsupported Hey Frame source ref: %s\n' "$REF" >&2; exit 1 ;;
 esac
 for command_name in curl tar mktemp bash; do
