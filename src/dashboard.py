@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Dedicated Hey Frame SteamVR dashboard tab, independent of SFRecorder's tab.
+"""Single Hey Frame SteamVR dashboard for voice and integrated recording.
 
-Runs via the existing SFRecorder isolated Python (which has pyopenvr and Pillow
-with the ARM64 Valve OpenVR loader). On/off buttons invoke the safe Hey Frame
-CLI. No evdev/uinput, no global volume mutations, no controller spoofing.
+Uses Hey Frame's own Python virtualenv and ARM64 OpenVR loader. Controls one
+bundled Rust recorder engine with a private socket, without another dashboard
+service. No evdev/uinput, global volume changes, or controller spoofing.
 """
 from __future__ import annotations
 import ctypes
@@ -24,7 +24,6 @@ from glados_mode import get_mode
 
 APP_KEY = 'steamflow.heyframe.dashboard'
 BIN = Path.home() / '.local' / 'bin' / 'hey-frame'
-SYSPY = Path.home() / '.local' / 'share' / 'sfrecorder' / 'venv' / 'bin' / 'python'
 SHEET_DIR = Path.home() / '.local' / 'share' / 'hey-frame-v3'
 
 
@@ -60,13 +59,21 @@ def invoke_hey_frame(action: str) -> str:
     try:
         # Emergency stop bypasses the diagnostic-heavy CLI and directly stops
         # the user service. It is safe even when native speech modules fail.
-        if action == 'stop':
+        if action == 'start':
+            # The installer already validates native speech modules/models.
+            # Running CLI "start" reloaded Vosk and synthesized audio merely
+            # to toggle the microphone, making the dashboard feel unresponsive.
+            # Preserve the explicit conflicting-dictation safety check.
+            from conflicts import frame_dictation_active
+            if frame_dictation_active():
+                return 'Cannot start while frame-dictation.service is active.'
+            args = ['systemctl', '--user', 'enable', '--now', 'hey-frame.service']
+        elif action == 'stop':
             args = ['systemctl', '--user', 'disable', '--now', 'hey-frame.service']
         else:
-            args = ([str(BIN), 'mode', action.removeprefix('mode-')]
-                    if action.startswith('mode-') else [str(BIN), action])
+            args = [str(BIN), 'mode', action.removeprefix('mode-')]
         result = subprocess.run(args, capture_output=True, text=True,
-                                timeout=45 if action == 'start' else 8)
+                                timeout=12 if action == 'start' else 8)
     except (OSError, subprocess.SubprocessError) as exc:
         return f'Unable to change Hey Frame: {exc}'[:120]
     if result.returncode:
@@ -76,7 +83,8 @@ def invoke_hey_frame(action: str) -> str:
     if action == 'stop':
         return ('Listening stopped. Automatic startup disabled.' if not is_listening()
                 else 'Stop command returned, but listening is still active. Check the service.')
-    return 'Listening enabled for future sessions.'
+    return ('Listening enabled for future sessions.' if is_listening()
+            else 'Start was requested, but the listener is not active. Check its service log.')
 
 
 def socket_file() -> Path:
@@ -95,13 +103,24 @@ class DashboardSocket:
             old = self.path.lstat()
             if not stat.S_ISSOCK(old.st_mode) or old.st_uid != os.getuid():
                 raise RuntimeError('Unsafe existing dashboard socket')
-            self.path.unlink()
+            # Do not steal a live listener's socket: that would silently split
+            # one recording session across two UI/controller processes.
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.15)
+                    probe.connect(str(self.path))
+            except OSError:
+                # A stale socket from a crashed dashboard can be cleared.
+                self.path.unlink()
+            else:
+                raise RuntimeError('Another Hey Frame dashboard is already running')
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             self.server.bind(str(self.path))
             self.path.chmod(0o600)
             self.server.listen(4)
             self.server.setblocking(False)
+            self._socket_inode = self.path.stat().st_ino
         except Exception:
             self.server.close()
             raise
@@ -116,7 +135,9 @@ class DashboardSocket:
                 try:
                     conn.settimeout(0.08)
                     command = conn.recv(80).decode('ascii', 'strict').strip()
-                    answer = handler(command) if command in ('open_dashboard', 'screenshot') else 'Invalid dashboard request.'
+                    answer = handler(command) if command in (
+                        'open_dashboard', 'screenshot', 'start', 'stop', 'status'
+                    ) else 'Invalid dashboard request.'
                     conn.sendall(json.dumps({'message': answer[:250]}).encode('utf-8'))
                 except (OSError, UnicodeError, ValueError):
                     pass
@@ -124,7 +145,7 @@ class DashboardSocket:
     def close(self):
         self.server.close()
         try:
-            if self.path.is_socket():
+            if self.path.is_socket() and self.path.stat().st_ino == self._socket_inode:
                 self.path.unlink()
         except OSError:
             pass
@@ -160,7 +181,8 @@ class Panel:
         if enabled:
             self.hitboxes.append((*box, action))
 
-    def draw(self, listening, busy, info, rec='unknown', glados=False):
+    def draw(self, listening, busy, info, rec='unknown', glados=False,
+             settings_open=False, options=None):
         from PIL import Image, ImageDraw
         image = Image.new('RGBA', (self.WIDTH, self.HEIGHT), self.BG)
         d = ImageDraw.Draw(image)
@@ -189,14 +211,33 @@ class Panel:
                    font=self.mid, fill=self.FG if enabled else self.DIM, anchor='mm')
             if enabled:
                 self.hitboxes.append((*box, action))
-        self.button(d, 323, 'START RECORDING', 'record_start', enabled=not busy)
-        self.button(d, 435, 'STOP / SAVE RECORDING', 'record_stop', enabled=not busy, color=self.RED)
-        self.button(d, 547, 'MARK HIGHLIGHT', 'marker', enabled=not busy)
-        self.button(d, 659, 'TAKE VR SCREENSHOT', 'screenshot', enabled=not busy)
-        d.text((400, 790), f'Recorder: {rec[:34]}', font=self.small, fill=self.DIM, anchor='mm')
-        for i, line in enumerate(split_lines(info, 46)[:2]):
-            d.text((400, 830 + i * 31), line, font=self.small, fill=self.FG, anchor='mm')
-        d.text((400, 930), 'OFF prevents listening until you enable it again.',
+        recording_active = rec in ('starting', 'recording', 'paused', 'finishing')
+        if settings_open:
+            opt = options or {'shape':'16:9','eye':'auto','mic':False,'hud':True}
+            enabled = not busy and not recording_active
+            self.button(d, 323, 'SHAPE: ' + opt['shape'].upper(), 'setting_shape', enabled=enabled)
+            self.button(d, 435, 'EYE: ' + opt['eye'].upper(), 'setting_eye', enabled=enabled)
+            self.button(d, 547, 'RECORD MIC: ' + ('ON' if opt['mic'] else 'OFF'),
+                        'setting_mic', enabled=enabled)
+            self.button(d, 659, 'SHOW HUD: ' + ('YES' if opt['hud'] else 'NO'),
+                        'setting_hud', enabled=enabled)
+        else:
+            self.button(d, 323, 'RECORDING ACTIVE' if recording_active else 'START RECORDING',
+                        'record_start', enabled=not busy and not recording_active)
+            self.button(d, 435, 'STOP / SAVE RECORDING', 'record_stop',
+                        enabled=not busy and recording_active, color=self.RED)
+            self.button(d, 547, 'MARK HIGHLIGHT', 'marker', enabled=not busy)
+            self.button(d, 659, 'TAKE VR SCREENSHOT', 'screenshot', enabled=not busy)
+        extra = (64, 768, 736, 821)
+        d.rounded_rectangle(extra, radius=14, fill=self.BLUE)
+        d.text((400, 795), 'BACK TO CONTROLS' if settings_open else 'RECORDER SETTINGS',
+               font=self.small, fill=self.FG, anchor='mm')
+        self.hitboxes.append((*extra, 'settings_close' if settings_open else 'settings_open'))
+        d.text((400, 850), f'Recorder: {rec[:34]}', font=self.small,
+               fill=self.DIM, anchor='mm')
+        for i, line in enumerate(split_lines(info, 51)[:2]):
+            d.text((400, 886 + i * 29), line, font=self.small, fill=self.FG, anchor='mm')
+        d.text((400, 960), 'LISTEN: OFF stops the microphone until you enable it.',
                font=self.small, fill=self.DIM, anchor='mm')
         return image
 
@@ -260,6 +301,7 @@ def take_screenshot(vr):
 def run_panel():
     import openvr
     from PIL import Image
+    from embedded_recorder import IntegratedRecorder
     del Image
     overlay_system = openvr.init(openvr.VRApplication_Overlay)
     del overlay_system
@@ -275,14 +317,21 @@ def run_panel():
     raw = (ctypes.c_ubyte * len(icon.tobytes())).from_buffer_copy(icon.tobytes())
     overlay.setOverlayRaw(thumb, raw, icon.width, icon.height, 4)
     conn = DashboardSocket()
+    recorder = IntegratedRecorder()
     listener = is_listening()
     glados = get_mode() == 'glados'
     busy = False
     info = 'Ready. Select an action using the controller.'
-    recorder_state = 'checking'
+    recorder_state = recorder.state
+    settings_open = False
     results = queue.Queue()
     event = openvr.VREvent_t()
     refresh_at, check_at = 0.0, 0.0
+    switch_lock = threading.Lock()  # STOP always runs after an in-flight START.
+
+    def change_listening(action):
+        with switch_lock:
+            return invoke_hey_frame(action)
 
     def schedule(label, work, emergency=False):
         nonlocal busy, info
@@ -299,6 +348,19 @@ def run_panel():
         threading.Thread(target=job, daemon=True).start()
 
     def handle_remote(command):
+        nonlocal recorder_state, info
+        if command in ('start', 'stop', 'status'):
+            if command == 'start':
+                message = recorder.start()
+            elif command == 'stop':
+                message = recorder.stop()
+            else:
+                message = recorder.status()
+            recorder_state = recorder.state
+            if command != 'status':
+                info = message
+                redraw()
+            return message
         if command == 'open_dashboard':
             try:
                 overlay.showDashboard(APP_KEY)
@@ -310,7 +372,8 @@ def run_panel():
         return 'Unsupported dashboard command.'
 
     def redraw():
-        image = panel.draw(listener, busy, info, recorder_state, glados=glados)
+        image = panel.draw(listener, busy, info, recorder_state, glados=glados,
+                           settings_open=settings_open, options=recorder.settings)
         pixels = image.tobytes()
         raw = (ctypes.c_ubyte * len(pixels)).from_buffer_copy(pixels)
         overlay.setOverlayRaw(handle, raw, image.width, image.height, 4)
@@ -329,8 +392,11 @@ def run_panel():
                     redraw()
             except queue.Empty:
                 pass
+            visible = overlay.isOverlayVisible(handle)
             if now >= check_at and not busy:
-                check_at = now + 2.0
+                # Hidden tabs should not spawn systemctl twice every 2 seconds.
+                # React quickly while visible, check every 10s while hidden.
+                check_at = now + (2.0 if visible else 10.0)
                 current = is_listening()
                 current_glados = get_mode() == 'glados'
                 if current != listener or current_glados != glados:
@@ -339,6 +405,7 @@ def run_panel():
                     redraw()
             while openvr.VRSystem().pollNextEvent(event):
                 if event.eventType == openvr.VREvent_Quit:
+                    recorder.close()
                     openvr.VRSystem().acknowledgeQuit_Exiting()
                     return
             while overlay.pollNextOverlayEvent(handle, event)[0]:
@@ -350,37 +417,59 @@ def run_panel():
                         # Fixed STOP action, not a deferred toggle based on
                         # listener state that may change before worker executes.
                         schedule('Stopping microphone immediately...',
-                                 lambda: invoke_hey_frame('stop'), emergency=True)
+                                 lambda: change_listening('stop'), emergency=True)
                         redraw()
                     elif action == 'listen_start':
                         schedule('Starting microphone...',
-                                 lambda: invoke_hey_frame('start'))
+                                 lambda: change_listening('start'))
                         redraw()
                     elif action == 'mode_toggle':
                         schedule('Switching response personality...', lambda: invoke_hey_frame(
                             'mode-normal' if glados else 'mode-glados'))
                         redraw()
                     elif action == 'record_start':
-                        schedule('Starting recorder...', lambda: recording_request('start'))
+                        info = recorder.start()
+                        recorder_state = recorder.state
                         redraw()
                     elif action == 'record_stop':
-                        schedule('Saving recording...', lambda: recording_request('stop'))
+                        info = recorder.stop()
+                        recorder_state = recorder.state
                         redraw()
                     elif action == 'marker':
-                        schedule('Marking moment...', mark_request)
+                        from gaming import mark_moment
+                        info = mark_moment(status_provider=lambda _: recorder.status())
+                        redraw()
+                    elif action == 'settings_open':
+                        settings_open = True
+                        info = 'Recorder preferences; save recording before changing.'
+                        redraw()
+                    elif action == 'settings_close':
+                        settings_open = False
+                        info = recorder.notice
+                        redraw()
+                    elif action in ('setting_shape', 'setting_eye', 'setting_mic', 'setting_hud'):
+                        info = recorder.toggle_option(action.removeprefix('setting_'))
                         redraw()
                     elif action == 'screenshot':
                         info = take_screenshot(openvr)
                         redraw()
-            if now >= refresh_at and overlay.isOverlayVisible(handle):
+            recorder.set_dashboard_visible(visible)
+            updated = recorder.poll()
+            new_state = recorder.state
+            if updated or new_state != recorder_state:
+                recorder_state = new_state
+                info = recorder.notice
+                redraw()
+            if now >= refresh_at and visible:
                 refresh_at = now + 5.0
-                from recording import recorder_socket
-                new_state = 'connected' if recorder_socket().is_socket() else 'not connected'
-                if new_state != recorder_state:
-                    recorder_state = new_state
-                    redraw()
-            time.sleep(0.05 if overlay.isOverlayVisible(handle) or busy else 0.4)
+                if not recorder.active:
+                    new_info = recorder.notice
+                    if new_info != info:
+                        info = new_info
+                        redraw()
+            time.sleep(0.05 if visible or busy else 0.5)
     finally:
+        recorder.close()
         conn.close()
         openvr.shutdown()
 

@@ -122,24 +122,31 @@ class FakeRecognizer:
     def AcceptWaveform(self,buf):
         self.last=buf.decode('ascii', 'ignore')
         return self.last.endswith('|end')
-    def PartialResult(self):return json.dumps({'partial':self.last.replace('|end','')})
-    def Result(self):return json.dumps({'text':self.last.replace('|end','')})
-    def FinalResult(self):return json.dumps({'text':self.last.replace('|end','')})
+    def _phrase(self):
+        phrase=self.last.replace('|end','')
+        if self.grammar and 'hey frame' in self.grammar and 'sarcastic mode' not in self.grammar:
+            return 'hey frame' if 'hey frame' in phrase else phrase
+        return phrase
+    def PartialResult(self):return json.dumps({'partial':self._phrase()})
+    def Result(self):return json.dumps({'text':self._phrase()})
+    def FinalResult(self):return json.dumps({'text':self._phrase()})
 
 
 class WakeTests(unittest.TestCase):
     def test_single_breath_query(self):
         seen=[]
-        r=Recognizer(object(),FakeRecognizer,seen.append,min_wake_hits=1)
+        r=Recognizer(object(),FakeRecognizer,seen.append,min_wake_hits=1,min_voice_frames=1)
         r.feed(b'hey frame how much battery life is left|end')
         self.assertEqual(seen,['how much battery life is left'])
         self.assertEqual(r.state,'wake')
 
     def test_wake_then_command(self):
         out=[]
-        r=Recognizer(object(),FakeRecognizer,out.append,min_wake_hits=2)
+        r=Recognizer(object(),FakeRecognizer,out.append,min_wake_hits=2,min_voice_frames=1)
         r.feed(b'hey frame')
         r.feed(b'hey frame')
+        self.assertEqual(r.state,'wake')  # partial transcripts cannot wake
+        r.feed(b'hey frame|end')
         self.assertEqual(r.state,'command')
         self.assertIsNone(r.command.grammar)
         r.feed(b'battery|end')
@@ -162,7 +169,7 @@ class WakeTests(unittest.TestCase):
 
     def test_timeout_returns_to_wake(self):
         clock=[0.]
-        r=Recognizer(object(),FakeRecognizer,lambda t:None, clock=lambda:clock[0],min_wake_hits=1)
+        r=Recognizer(object(),FakeRecognizer,lambda t:None, clock=lambda:clock[0],min_wake_hits=1,min_voice_frames=1)
         r.feed(b'hey frame|end')
         self.assertEqual(r.state,'command')
         clock[0]=10
@@ -171,7 +178,7 @@ class WakeTests(unittest.TestCase):
 
     def test_no_command_if_only_wake(self):
         out=[];now=[0.]
-        r=Recognizer(object(),FakeRecognizer,out.append,clock=lambda:now[0],min_wake_hits=1)
+        r=Recognizer(object(),FakeRecognizer,out.append,clock=lambda:now[0],min_wake_hits=1,min_voice_frames=1)
         r.feed(b'hey frame|end')
         now[0]=10
         r.feed(b'')
@@ -184,7 +191,7 @@ class WakeTests(unittest.TestCase):
             self.assertEqual(recognized(raw,'text'),'')
 
     def test_command_callback_can_stop_microphone(self):
-        out=[];r=Recognizer(object(),FakeRecognizer,out.append,min_wake_hits=1)
+        out=[];r=Recognizer(object(),FakeRecognizer,out.append,min_wake_hits=1,min_voice_frames=1)
         r.feed(b'hey frame battery|end')
         self.assertEqual(r.state,'wake')
 
