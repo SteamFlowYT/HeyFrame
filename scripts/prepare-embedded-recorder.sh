@@ -85,9 +85,11 @@ if [[ -n "$NEW_VERSION" && "$NEW_VERSION" == "$CURRENT_VERSION" ]] &&
 else
   install -m 755 "$TMP/engine/sfrecorder-grab" "$STAGE/recorder-helper"
   if ! sudo -n setcap cap_sys_admin+ep "$STAGE/recorder-helper" 2>/dev/null; then
-    if [[ -t 0 ]]; then
+    # The supported curl | bash bootstrap reads stdin from a PIPE, even
+    # inside Konsole. Prompt through the controlling terminal explicitly.
+    if [[ -r /dev/tty && -t 1 ]]; then
       echo 'Steam Frame needs the same one-time panel capture permission as SFRecorder.'
-      sudo setcap cap_sys_admin+ep "$STAGE/recorder-helper"
+      sudo setcap cap_sys_admin+ep "$STAGE/recorder-helper" </dev/tty
     else
       echo 'Cannot grant capture permission without terminal interaction. Install from Konsole.' >&2
       exit 1
