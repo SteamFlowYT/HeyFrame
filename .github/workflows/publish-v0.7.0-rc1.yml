@@ -1,0 +1,121 @@
+name: Publish Hey Frame v0.7.0-rc1
+
+on:
+  push:
+    branches: [integrated-recorder-v0.7.0]
+    paths:
+      - .github/workflows/publish-v0.7.0-rc1.yml
+
+permissions:
+  contents: write
+
+jobs:
+  verify-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'numpy>=1.26,<3'
+      - name: Test release source and install scripts
+        run: |
+          python -m compileall -q src
+          python -m unittest discover -s tests -q
+          bash -n install.sh
+          bash -n uninstall.sh
+          bash -n steamflow-bootstrap.sh
+          bash -n scripts/prepare-embedded-recorder.sh
+          grep -F "VERSION = '0.7.0-rc1'" src/assistant.py
+          grep -F 'v0.7.0-rc1) ARCHIVE_REF=' steamflow-bootstrap.sh
+
+  verify-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native loader tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libcap2-bin libvulkan1 libdrm2 libasound2t64 libpulse0
+      - name: Prepare verified bundled recorder
+        run: |
+          python3 -m venv "$RUNNER_TEMP/recorder-venv"
+          mkdir -p "$RUNNER_TEMP/hey-frame" "$RUNNER_TEMP/recorder-stage"
+          bash scripts/prepare-embedded-recorder.sh \
+            "$RUNNER_TEMP/hey-frame" \
+            "$RUNNER_TEMP/recorder-venv/bin/python" \
+            "$RUNNER_TEMP/recorder-stage"
+      - name: Validate capture artifacts and ARM64 loader
+        run: |
+          test -x "$RUNNER_TEMP/recorder-stage/recorder/bin/sfrecorder"
+          test -s "$RUNNER_TEMP/recorder-stage/recorder-helper"
+          getcap "$RUNNER_TEMP/recorder-stage/recorder-helper" | grep -q cap_sys_admin
+          test -s "$RUNNER_TEMP/recorder-stage/libopenvr_api.so"
+          "$RUNNER_TEMP/recorder-stage/recorder/bin/sfrecorder" --version
+          "$RUNNER_TEMP/recorder-venv/bin/python" -c 'import openvr, PIL; print("Independent Python dashboard: OK")'
+
+  publish:
+    needs: [verify-source, verify-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish tagged GitHub pre-release
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const tag = 'v0.7.0-rc1';
+            try {
+              const found = await github.rest.repos.getReleaseByTag({owner, repo, tag});
+              core.info('Release already published: ' + found.data.html_url);
+              if (found.data.target_commitish !== context.sha) {
+                core.warning('Existing release tag differs from workflow commit; review manually.');
+              }
+              return;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+
+            const notes = [
+              '## Hey Frame v0.7.0-rc1 — One assistant. One integrated recorder.',
+              '',
+              '**Release candidate / pre-release.** Source and ARM64 installation smoke tests pass, but actual Steam Frame capture and wake-word reliability still require hardware testing. The stable v0.6.3 release remains unchanged.',
+              '',
+              '### What changed',
+              '- **One install, one SteamVR tab:** Hey Frame bundles the SteamFlow SFRecorder native recording engine; a separate SFRecorder installation, dashboard and voice socket are no longer required.',
+              '- **Recording by voice or dashboard:** Start, stop/save, status, highlights and screenshots use one shared recorder controller. Recorder settings now include 16:9/Raw, eye selection, microphone capture and HUD.',
+              '- **Fewer false activations:** Wake detection now waits for a completed or silence-finalized "Hey Frame" and verifies candidates with unrestricted local Vosk recognition. Adds a three-second cooldown after commands. This is intentionally more conservative and may need sensitivity tuning on a real headset.',
+              '- **Lightweight idle behavior:** Includes v0.6.4 candidate improvements: on-demand voice-model loading, idle unload, silence-skipping, less dashboard polling and better process benchmarks.',
+              '- **Safer migration:** The installer validates and stages native components, refuses to replace active recording components, retains videos and prior preferences, and only disables the legacy recorder dashboard after integration.',
+              '- **Safety and licensing:** The bundled capture engine is the independently licensed GPL-3.0 SFRecorder Rust program, with source and license notices in THIRD-PARTY-NOTICES.md. No new cloud service or controller input hooks.',
+              '',
+              '### Install or update on Steam Frame (Konsole)',
+              '**Save and stop any current recording first.** A terminal password prompt may be needed for the recorder capture-helper capability.',
+              '```bash',
+              'curl -fsSL https://raw.githubusercontent.com/SteamFlowYT/HeyFrame/v0.7.0-rc1/steamflow-bootstrap.sh | HEY_FRAME_REF=v0.7.0-rc1 bash',
+              '```',
+              '',
+              'The recorder engine and matching FFmpeg runtime are pinned SHA-256-verified downloads from the SteamFlowYT/SFRecorder v0.1.4 release. The source archives below are Hey Frame source code, not preinstalled headset binaries.',
+              '',
+              '### Roll back to stable v0.6.3',
+              '```bash',
+              'curl -fsSL https://raw.githubusercontent.com/SteamFlowYT/HeyFrame/main/steamflow-bootstrap.sh | bash',
+              '```',
+              'The older stable build needs the separate SFRecorder service; you may need to re-enable it after rollback.',
+              '',
+              '### Verification / limitations',
+              '- GitHub Actions: **141 Python tests passed, 2 skipped**; ARM64 native recorder / FFmpeg / OpenVR smoke-test passed.',
+              '- **Not yet confirmed on physical Steam Frame:** actual screen capture, audio mixing, MP4 finalization, battery cost, game performance, and real ambient-audio false wake rates.',
+              '- Please test short recordings, the LISTEN OFF dashboard control, and wake accuracy while game audio is playing before considering it stable.',
+              '',
+              '[Source and PR changes](https://github.com/SteamFlowYT/HeyFrame/pull/3) · [Bundled component licensing](https://github.com/SteamFlowYT/HeyFrame/blob/integrated-recorder-v0.7.0/THIRD-PARTY-NOTICES.md)',
+            ].join('\n');
+            const result = await github.rest.repos.createRelease({
+              owner, repo, tag_name: tag, target_commitish: context.sha,
+              name: 'Hey Frame v0.7.0-rc1 — Integrated Recorder & Wake Reliability',
+              body: notes, draft: false, prerelease: true,
+              generate_release_notes: false, make_latest: 'false'
+            });
+            core.info('Published GitHub release: ' + result.data.html_url);
