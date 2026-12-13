@@ -125,10 +125,14 @@ class Recognizer:
     when Vosk has not generated an endpoint yet.
     """
     def __init__(self, model, factory: Callable, on_command: Callable[[str], None],
-                 clock=time.monotonic, min_wake_hits=5, silence_level=175):
+                 clock=time.monotonic, min_wake_hits=5, silence_level=175,
+                 strict_wake=True, cooldown_seconds=3.0):
         self.model, self.factory, self.on_command, self.clock = model, factory, on_command, clock
         self.min_wake_hits = min_wake_hits
         self.silence_level = silence_level
+        self.strict_wake = strict_wake
+        self.cooldown_seconds = max(0.0, float(cooldown_seconds))
+        self.cooldown_until = 0.0
         self.history = deque(maxlen=35)  # at most 3.5 s, no disks
         self.wake_hits = 0
         self.wake_voice_samples = 0
@@ -153,6 +157,7 @@ class Recognizer:
         self.shortcut_text = ''
         self.history.clear()
         self.wake_hits = 0
+        self.max_wake_hits = 0
         self.wake_voice_samples = 0
         self.last_voice_at = self.clock()
         self.arm_time = self.clock()
@@ -184,9 +189,34 @@ class Recognizer:
         if os.environ.get('HEY_FRAME_DEBUG_TRANSCRIPTS') == '1':
             LOG.warning('ASR debug (may contain private words): open=%r shortcut=%r resolved=%r',
                         text, hint, result)
+        self.cooldown_until = self.clock() + self.cooldown_seconds
         self.reset()  # reset before invoking callbacks (may temporarily stop mic)
         if result and result != '[unk]':
             self.on_command(result)
+
+    def _verify_wake(self) -> bool:
+        """Check candidate against free-grammar speech only when nominated.
+
+        A tiny constrained recognizer can hallucinate 'hey frame' from nearly
+        any speech. This verifier uses the same already-loaded Vosk model but
+        runs only on the short in-memory wake candidate (never during idle).
+        """
+        if not self.strict_wake:
+            return True
+        try:
+            verifier = self.factory(self.model, RATE)
+            transcripts = []
+            for chunk in self.history:
+                if verifier.AcceptWaveform(chunk):
+                    phrase = recognized(verifier.Result(), 'text')
+                    if phrase:
+                        transcripts.append(phrase)
+            phrase = recognized(verifier.FinalResult(), 'text')
+            if phrase:
+                transcripts.append(phrase)
+            return any(re.match(r'^(?:hey|hay) frame\\b', text) for text in transcripts)
+        except (OSError, ValueError, RuntimeError, TypeError):
+            return False
 
     def _activate(self):
         self.state = 'command'
@@ -227,6 +257,8 @@ class Recognizer:
     def feed(self, buf: bytes):
         now = self.clock()
         if self.state == 'wake':
+            if now < self.cooldown_until:
+                return
             level = audio_level(buf)
             if level < self.silence_level:
                 self.wake_quiet += 1
@@ -242,6 +274,8 @@ class Recognizer:
                         self.wake_paused = True
                         self.history.clear()
                         self.wake_hits = 0
+                        self.max_wake_hits = 0
+                        self.wake_voice_samples = 0
                     return
             else:
                 self.wake_quiet = 0
@@ -250,22 +284,26 @@ class Recognizer:
             complete = self.wake.AcceptWaveform(buf)
             phrase = recognized(self.wake.Result(), 'text') if complete else \
                      recognized(self.wake.PartialResult(), 'partial')
-            # A constrained recognizer can hallucinate the wake phrase from
-            # unrelated sounds. Require consecutive stable matches AND evidence
-            # of real microphone activity; never activate on silent PCM.
-            if WAKE.search(phrase) and level >= self.silence_level:
-                self.wake_hits += 1
+            # Only a *completed* wake-word utterance can open the command
+            # window. Partial results from tiny Vosk grammars are unreliable.
+            if level >= self.silence_level:
                 self.wake_voice_samples += 1
-                if self.wake_hits >= self.min_wake_hits:
+            if WAKE.fullmatch(phrase) and level >= self.silence_level:
+                self.wake_hits += 1
+                self.max_wake_hits = max(self.max_wake_hits, self.wake_hits)
+            elif level >= self.silence_level:
+                self.wake_hits = 0
+            if complete:
+                final = phrase
+                viable = (WAKE.fullmatch(final) is not None
+                          and self.max_wake_hits >= self.min_wake_hits
+                          and self.wake_voice_samples >= 4)
+                if viable and self._verify_wake():
                     self._activate()
-            elif level < self.silence_level:
-                self.wake_hits = 0
-                self.wake_voice_samples = 0
-            else:
-                self.wake_hits = 0
-                self.wake_voice_samples = 0
-            if complete and self.state == 'wake':
-                self.history.clear()
+                else:
+                    if viable:
+                        LOG.info('Wake candidate rejected by unrestricted recognizer')
+                    self.reset()
             return
         # Command mode: wait for actual voice, then natural endpoint or silence.
         level = audio_level(buf)
