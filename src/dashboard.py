@@ -125,7 +125,9 @@ class DashboardSocket:
                 try:
                     conn.settimeout(0.08)
                     command = conn.recv(80).decode('ascii', 'strict').strip()
-                    answer = handler(command) if command in ('open_dashboard', 'screenshot') else 'Invalid dashboard request.'
+                    answer = handler(command) if command in (
+                        'open_dashboard', 'screenshot', 'start', 'stop', 'status'
+                    ) else 'Invalid dashboard request.'
                     conn.sendall(json.dumps({'message': answer[:250]}).encode('utf-8'))
                 except (OSError, UnicodeError, ValueError):
                     pass
@@ -198,8 +200,11 @@ class Panel:
                    font=self.mid, fill=self.FG if enabled else self.DIM, anchor='mm')
             if enabled:
                 self.hitboxes.append((*box, action))
-        self.button(d, 323, 'START RECORDING', 'record_start', enabled=not busy)
-        self.button(d, 435, 'STOP / SAVE RECORDING', 'record_stop', enabled=not busy, color=self.RED)
+        recording_active = rec in ('starting', 'recording', 'paused', 'finishing')
+        self.button(d, 323, 'RECORDING ACTIVE' if recording_active else 'START RECORDING',
+                    'record_start', enabled=not busy and not recording_active)
+        self.button(d, 435, 'STOP / SAVE RECORDING', 'record_stop',
+                    enabled=not busy and recording_active, color=self.RED)
         self.button(d, 547, 'MARK HIGHLIGHT', 'marker', enabled=not busy)
         self.button(d, 659, 'TAKE VR SCREENSHOT', 'screenshot', enabled=not busy)
         d.text((400, 790), f'Recorder: {rec[:34]}', font=self.small, fill=self.DIM, anchor='mm')
@@ -269,6 +274,7 @@ def take_screenshot(vr):
 def run_panel():
     import openvr
     from PIL import Image
+    from embedded_recorder import IntegratedRecorder
     del Image
     overlay_system = openvr.init(openvr.VRApplication_Overlay)
     del overlay_system
@@ -284,11 +290,12 @@ def run_panel():
     raw = (ctypes.c_ubyte * len(icon.tobytes())).from_buffer_copy(icon.tobytes())
     overlay.setOverlayRaw(thumb, raw, icon.width, icon.height, 4)
     conn = DashboardSocket()
+    recorder = IntegratedRecorder()
     listener = is_listening()
     glados = get_mode() == 'glados'
     busy = False
     info = 'Ready. Select an action using the controller.'
-    recorder_state = 'checking'
+    recorder_state = recorder.state
     results = queue.Queue()
     event = openvr.VREvent_t()
     refresh_at, check_at = 0.0, 0.0
@@ -313,6 +320,19 @@ def run_panel():
         threading.Thread(target=job, daemon=True).start()
 
     def handle_remote(command):
+        nonlocal recorder_state, info
+        if command in ('start', 'stop', 'status'):
+            if command == 'start':
+                message = recorder.start()
+            elif command == 'stop':
+                message = recorder.stop()
+            else:
+                message = recorder.status()
+            recorder_state = recorder.state
+            if command != 'status':
+                info = message
+                redraw()
+            return message
         if command == 'open_dashboard':
             try:
                 overlay.showDashboard(APP_KEY)
@@ -356,6 +376,7 @@ def run_panel():
                     redraw()
             while openvr.VRSystem().pollNextEvent(event):
                 if event.eventType == openvr.VREvent_Quit:
+                    recorder.close()
                     openvr.VRSystem().acknowledgeQuit_Exiting()
                     return
             while overlay.pollNextOverlayEvent(handle, event)[0]:
@@ -378,26 +399,37 @@ def run_panel():
                             'mode-normal' if glados else 'mode-glados'))
                         redraw()
                     elif action == 'record_start':
-                        schedule('Starting recorder...', lambda: recording_request('start'))
+                        info = recorder.start()
+                        recorder_state = recorder.state
                         redraw()
                     elif action == 'record_stop':
-                        schedule('Saving recording...', lambda: recording_request('stop'))
+                        info = recorder.stop()
+                        recorder_state = recorder.state
                         redraw()
                     elif action == 'marker':
-                        schedule('Marking moment...', mark_request)
+                        from gaming import mark_moment
+                        info = mark_moment(status_provider=lambda _: recorder.status())
                         redraw()
                     elif action == 'screenshot':
                         info = take_screenshot(openvr)
                         redraw()
+            recorder.set_dashboard_visible(visible)
+            updated = recorder.poll()
+            new_state = recorder.state
+            if updated or new_state != recorder_state:
+                recorder_state = new_state
+                info = recorder.notice
+                redraw()
             if now >= refresh_at and visible:
                 refresh_at = now + 5.0
-                from recording import recorder_socket
-                new_state = 'connected' if recorder_socket().is_socket() else 'not connected'
-                if new_state != recorder_state:
-                    recorder_state = new_state
-                    redraw()
+                if not recorder.active:
+                    new_info = recorder.notice
+                    if new_info != info:
+                        info = new_info
+                        redraw()
             time.sleep(0.05 if visible or busy else 0.5)
     finally:
+        recorder.close()
         conn.close()
         openvr.shutdown()
 
