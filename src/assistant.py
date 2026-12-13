@@ -29,7 +29,7 @@ from gaming import mark_moment, save_note, last_note
 from vr_actions import request as vr_request
 from glados_mode import get_mode, set_mode, decorate
 
-VERSION = '0.6.4'
+VERSION = '0.7.0-rc1'
 ROOT = Path(__file__).resolve().parent.parent
 LOG = logging.getLogger('hey-frame')
 
@@ -154,7 +154,9 @@ class Engine:
         self.alerts = load_alerts()
         self.last_alert_level = 101
         self.next_battery_check = self.monotonic() + 60
-        self.recognizer = Recognizer(model, recognizer_factory, self.handle, clock=monotonic)
+        self.recognizer = Recognizer(
+            model, recognizer_factory, self.handle, clock=monotonic,
+            strict_wake=os.environ.get('HEY_FRAME_WAKE_STRICT', '1') != '0')
 
     def speak(self, message: str, action: str | None = None) -> None:
         # Sarcasm only decorates a completed factual response, never a command.
@@ -167,8 +169,8 @@ class Engine:
             self.speaker.speak(message)
         except Exception as exc:
             LOG.error('Voice playback failed: %s', exc)
-            # No transcript/audio is logged. Response is a non-sensitive system report.
-            print('VOICE RESPONSE (not played):', message, flush=True)
+            # Do not log spoken private notes or quoted text on TTS failures.
+            # The error above is sufficient for troubleshooting.
         finally:
             if self.running:
                 self.mic.start()
@@ -314,7 +316,7 @@ def run_foreground():
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description='Hey Frame 0.6.4 — offline voice assistant for Steam Frame')
+    p = argparse.ArgumentParser(description='Hey Frame 0.7.0 — bundled offline voice assistant and recorder for Steam Frame')
     sub = p.add_subparsers(dest='op', required=True)
     for name in ('version','doctor','mic-test','check-voice','check-asr','run','start','stop','status'):
         sub.add_parser(name)
