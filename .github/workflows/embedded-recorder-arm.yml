@@ -1,0 +1,43 @@
+name: Embedded recorder ARM64 smoke
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/embedded-recorder-arm.yml'
+      - 'scripts/prepare-embedded-recorder.sh'
+      - 'src/embedded_recorder.py'
+      - 'install.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recorder-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native loader tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libcap2-bin libvulkan1 libdrm2 libasound2 libpulse0
+      - name: Create isolated runtime
+        run: |
+          python3 -m venv "$RUNNER_TEMP/recorder-venv"
+          mkdir -p "$RUNNER_TEMP/hey-frame" "$RUNNER_TEMP/recorder-stage"
+      - name: Stage and validate pinned recorder and Python VR runtime
+        run: |
+          bash -n scripts/prepare-embedded-recorder.sh
+          bash scripts/prepare-embedded-recorder.sh \
+            "$RUNNER_TEMP/hey-frame" \
+            "$RUNNER_TEMP/recorder-venv/bin/python" \
+            "$RUNNER_TEMP/recorder-stage"
+      - name: Verify GPL engine binary, helper and runtime libraries
+        run: |
+          test -x "$RUNNER_TEMP/recorder-stage/recorder/bin/sfrecorder"
+          test -s "$RUNNER_TEMP/recorder-stage/recorder-helper"
+          getcap "$RUNNER_TEMP/recorder-stage/recorder-helper" | grep -q cap_sys_admin
+          test -s "$RUNNER_TEMP/recorder-stage/libopenvr_api.so"
+          "$RUNNER_TEMP/recorder-stage/recorder/bin/sfrecorder" --version
+          "$RUNNER_TEMP/recorder-venv/bin/python" -c 'import openvr, PIL; print("Independent Python dashboard: OK")'
