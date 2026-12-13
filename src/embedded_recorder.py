@@ -341,6 +341,12 @@ class IntegratedRecorder:
                 proc.stdin.close()
         except OSError:
             pass
-        # Engine reads closed stdin as STOP and finalizes MP4 independently.
-        # Do NOT terminate/kill it here; that would risk a truncated recording.
+        # Give the native encoder time to flush/finalize its MP4 before this
+        # dashboard process exits. Never SIGKILL a recording in flight.
+        try:
+            proc.wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            LOG.warning('Recorder is still finalizing after 25 seconds; leaving process alive.')
+        except (OSError, ValueError):
+            pass
         self.proc = None
