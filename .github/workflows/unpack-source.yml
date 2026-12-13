@@ -38,7 +38,7 @@ jobs:
       - name: Install native loader tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libcap2-bin libvulkan1 libdrm2 libasound2 libpulse0
+          sudo apt-get install -y --no-install-recommends libcap2-bin libvulkan1 libdrm2 libasound2t64 libpulse0
       - name: Create isolated runtime
         run: |
           python3 -m venv "$RUNNER_TEMP/recorder-venv"
