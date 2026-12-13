@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Safe install. Never starts the microphone background service.
+# Safe install. Preserve the existing microphone opt-in preference.
 set -Eeuo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 APP="$HOME/.local/share/hey-frame-v3"
@@ -142,6 +142,23 @@ printf '\nTesting offline voice synthesis (no microphone)...\n'
 # Stage and validate before touching a working listener or helper. The pinned
 # engine runs only on Steam Frame ARM64; x86_64 is for development/tests.
 bash "$HERE/scripts/prepare-embedded-recorder.sh" "$APP" "$PY" "$STAGE"
+# A recording may have started during model downloads: guard once more.
+if [[ -d "$STAGE/recorder" ]] && python3 - <<'PY'
+from pathlib import Path
+for item in Path('/proc').iterdir():
+    if not item.name.isdigit():
+        continue
+    try:
+        if (item / 'comm').read_text().strip() == 'sfrecorder':
+            raise SystemExit(0)
+    except (OSError, UnicodeError):
+        continue
+raise SystemExit(1)
+PY
+then
+  echo 'A recorder process started while updating. Save that video before installing.' >&2
+  exit 1
+fi
 
 # Only now stop the old service. This happens after all model and voice checks.
 if [[ -n "$SYSTEMCTL" ]]; then
@@ -251,7 +268,11 @@ ExecStart=%h/.local/bin/hey-frame-dashboard
 Restart=on-failure
 RestartSec=8
 Nice=13
-NoNewPrivileges=true
+# The separate native sfrecorder-grab executable needs file-capability
+# elevation on exec. NoNewPrivileges=true would block CAP_SYS_ADMIN and
+# silently break built-in recording. The MIC LISTENER remains restricted.
+NoNewPrivileges=false
+TimeoutStopSec=45
 
 [Install]
 WantedBy=default.target
@@ -279,7 +300,8 @@ if [[ -n "$SYSTEMCTL" ]]; then
   # One recorder dashboard only. Keep the legacy binary, configuration and
   # recordings untouched, but disable its separate tab after the new one starts.
   if [[ -x "$APP/recorder/bin/sfrecorder" ]] &&
-     "$SYSTEMCTL" --user is-enabled --quiet sfrecorder.service 2>/dev/null; then
+     { "$SYSTEMCTL" --user is-active --quiet sfrecorder.service 2>/dev/null ||
+       "$SYSTEMCTL" --user is-enabled --quiet sfrecorder.service 2>/dev/null; }; then
     echo 'Disabling legacy SFRecorder dashboard tab (not deleting data)...'
     "$SYSTEMCTL" --user disable --now sfrecorder.service || true
   fi
