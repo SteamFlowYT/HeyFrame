@@ -74,6 +74,7 @@ class RecorderTests(unittest.TestCase):
             recorder._queue.put((proc, {'state':'finished','seconds':43,
                                         'message':'','file':'/home/abc/video.mp4'}))
             proc.returncode = 0
+            recorder._queue.put((proc, None))  # Reader EOF after native final status
             recorder.poll()
             self.assertFalse(recorder.active)
             self.assertIn('Saved video.mp4', recorder.notice)
