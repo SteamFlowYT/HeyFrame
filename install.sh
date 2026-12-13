@@ -210,6 +210,8 @@ cp "$HERE"/uninstall.sh "$APP/uninstall.sh"
 chmod 755 "$APP/uninstall.sh"
 if [[ -f "$HERE/THIRD-PARTY-NOTICES.md" ]]; then
   cp "$HERE/THIRD-PARTY-NOTICES.md" "$APP/THIRD-PARTY-NOTICES.md"
+  mkdir -p "$APP/third_party"
+  cp "$HERE/third_party/SFRecorder-GPL-3.0.txt" "$APP/third_party/SFRecorder-GPL-3.0.txt"
 fi
 
 # Only after validation and source replacement, replace launcher/user units.
