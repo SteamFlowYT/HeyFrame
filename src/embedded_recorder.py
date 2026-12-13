@@ -326,17 +326,10 @@ class IntegratedRecorder:
                 continue
             self._reported = update
             changed = True
-        # The end-of-output sentinel can arrive a tick later than process exit.
-        if self.proc is not None and self.proc.poll() is not None and self._queue.empty():
-            final = self._reported
-            if final.get('state') == 'finished':
-                self._notice = 'Saved ' + Path(str(final.get('file') or '')).name[:75]
-            elif final.get('state') == 'error':
-                self._notice = 'Recording failed: ' + str(final.get('message') or '')[:100]
-            else:
-                self._notice = 'Recorder stopped. Check the recording log if unsaved.'
-            self.proc = None
-            changed = True
+        # Wait for the reader thread's EOF sentinel before declaring the
+        # recording finished. Native encoder output can be buffered, and
+        # process.poll() may report exit before its final "finished" line has
+        # been consumed by Python.
         if self.proc is not None and self.clock() - self._last_disk_check >= 5:
             self._last_disk_check = self.clock()
             available = _free_space(self.destination)
