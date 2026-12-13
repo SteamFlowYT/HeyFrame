@@ -19,9 +19,15 @@ from dashboard import DashboardSocket
 from recording import request as recorder_request, recorder_socket
 
 
+class FakeInput(io.StringIO):
+    def close(self):
+        # Keep test-visible writes readable after the controller closes stdin.
+        pass
+
+
 class FakeProcess:
     def __init__(self):
-        self.stdin = io.StringIO()
+        self.stdin = FakeInput()
         self.stdout = io.StringIO()
         self.returncode = None
     def poll(self):
