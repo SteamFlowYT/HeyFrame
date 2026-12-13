@@ -71,7 +71,7 @@ class OptimizationTests(unittest.TestCase):
                 made.append(self)
             def AcceptWaveform(self, data):
                 self.count += 1
-                return False
+                return data.endswith(b'|end')
             def PartialResult(self):
                 return json.dumps({'partial':'hey frame'})
             def Result(self):
@@ -89,6 +89,8 @@ class OptimizationTests(unittest.TestCase):
         # Upon 5 real-volume frames, recognition resumes immediately.
         for _ in range(5):
             r.feed(b'\x10\x27' * 1600)
+        self.assertEqual(r.state, 'wake')  # partial alone must not trigger
+        r.feed(b'\x10\x27' * 1600 + b'|end')
         self.assertEqual(r.state, 'command')
 
     def test_native_wake_reset_reused(self):
