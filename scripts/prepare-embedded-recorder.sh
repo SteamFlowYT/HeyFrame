@@ -103,9 +103,9 @@ fi
 # eliminating the old dependency on the separate SFRecorder Python venv.
 if "$PY" -c '
 from importlib.metadata import version
-from packaging.version import Version
 assert version("openvr") == "2.12.1401"
-assert Version(version("Pillow")) >= Version("10.1")
+parts = tuple(int(x) for x in version("Pillow").split(".")[:2])
+assert (10, 1) <= parts < (12, 0)
 ' >/dev/null 2>&1; then
   echo 'Hey Frame OpenVR and Pillow packages are already installed.'
 else
