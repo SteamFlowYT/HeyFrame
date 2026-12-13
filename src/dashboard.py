@@ -171,7 +171,8 @@ class Panel:
         if enabled:
             self.hitboxes.append((*box, action))
 
-    def draw(self, listening, busy, info, rec='unknown', glados=False):
+    def draw(self, listening, busy, info, rec='unknown', glados=False,
+             settings_open=False, options=None):
         from PIL import Image, ImageDraw
         image = Image.new('RGBA', (self.WIDTH, self.HEIGHT), self.BG)
         d = ImageDraw.Draw(image)
@@ -201,16 +202,32 @@ class Panel:
             if enabled:
                 self.hitboxes.append((*box, action))
         recording_active = rec in ('starting', 'recording', 'paused', 'finishing')
-        self.button(d, 323, 'RECORDING ACTIVE' if recording_active else 'START RECORDING',
-                    'record_start', enabled=not busy and not recording_active)
-        self.button(d, 435, 'STOP / SAVE RECORDING', 'record_stop',
-                    enabled=not busy and recording_active, color=self.RED)
-        self.button(d, 547, 'MARK HIGHLIGHT', 'marker', enabled=not busy)
-        self.button(d, 659, 'TAKE VR SCREENSHOT', 'screenshot', enabled=not busy)
-        d.text((400, 790), f'Recorder: {rec[:34]}', font=self.small, fill=self.DIM, anchor='mm')
-        for i, line in enumerate(split_lines(info, 46)[:2]):
-            d.text((400, 830 + i * 31), line, font=self.small, fill=self.FG, anchor='mm')
-        d.text((400, 930), 'OFF prevents listening until you enable it again.',
+        if settings_open:
+            opt = options or {'shape':'16:9','eye':'auto','mic':False,'hud':True}
+            enabled = not busy and not recording_active
+            self.button(d, 323, 'SHAPE: ' + opt['shape'].upper(), 'setting_shape', enabled=enabled)
+            self.button(d, 435, 'EYE: ' + opt['eye'].upper(), 'setting_eye', enabled=enabled)
+            self.button(d, 547, 'RECORD MIC: ' + ('ON' if opt['mic'] else 'OFF'),
+                        'setting_mic', enabled=enabled)
+            self.button(d, 659, 'SHOW HUD: ' + ('YES' if opt['hud'] else 'NO'),
+                        'setting_hud', enabled=enabled)
+        else:
+            self.button(d, 323, 'RECORDING ACTIVE' if recording_active else 'START RECORDING',
+                        'record_start', enabled=not busy and not recording_active)
+            self.button(d, 435, 'STOP / SAVE RECORDING', 'record_stop',
+                        enabled=not busy and recording_active, color=self.RED)
+            self.button(d, 547, 'MARK HIGHLIGHT', 'marker', enabled=not busy)
+            self.button(d, 659, 'TAKE VR SCREENSHOT', 'screenshot', enabled=not busy)
+        extra = (64, 768, 736, 821)
+        d.rounded_rectangle(extra, radius=14, fill=self.BLUE)
+        d.text((400, 795), 'BACK TO CONTROLS' if settings_open else 'RECORDER SETTINGS',
+               font=self.small, fill=self.FG, anchor='mm')
+        self.hitboxes.append((*extra, 'settings_close' if settings_open else 'settings_open'))
+        d.text((400, 850), f'Recorder: {rec[:34]}', font=self.small,
+               fill=self.DIM, anchor='mm')
+        for i, line in enumerate(split_lines(info, 51)[:2]):
+            d.text((400, 886 + i * 29), line, font=self.small, fill=self.FG, anchor='mm')
+        d.text((400, 960), 'LISTEN: OFF stops the microphone until you enable it.',
                font=self.small, fill=self.DIM, anchor='mm')
         return image
 
@@ -296,6 +313,7 @@ def run_panel():
     busy = False
     info = 'Ready. Select an action using the controller.'
     recorder_state = recorder.state
+    settings_open = False
     results = queue.Queue()
     event = openvr.VREvent_t()
     refresh_at, check_at = 0.0, 0.0
@@ -344,7 +362,8 @@ def run_panel():
         return 'Unsupported dashboard command.'
 
     def redraw():
-        image = panel.draw(listener, busy, info, recorder_state, glados=glados)
+        image = panel.draw(listener, busy, info, recorder_state, glados=glados,
+                           settings_open=settings_open, options=recorder.settings)
         pixels = image.tobytes()
         raw = (ctypes.c_ubyte * len(pixels)).from_buffer_copy(pixels)
         overlay.setOverlayRaw(handle, raw, image.width, image.height, 4)
@@ -409,6 +428,17 @@ def run_panel():
                     elif action == 'marker':
                         from gaming import mark_moment
                         info = mark_moment(status_provider=lambda _: recorder.status())
+                        redraw()
+                    elif action == 'settings_open':
+                        settings_open = True
+                        info = 'Recorder preferences; save recording before changing.'
+                        redraw()
+                    elif action == 'settings_close':
+                        settings_open = False
+                        info = recorder.notice
+                        redraw()
+                    elif action in ('setting_shape', 'setting_eye', 'setting_mic', 'setting_hud'):
+                        info = recorder.toggle_option(action.removeprefix('setting_'))
                         redraw()
                     elif action == 'screenshot':
                         info = take_screenshot(openvr)
