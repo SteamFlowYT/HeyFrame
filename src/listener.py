@@ -219,6 +219,17 @@ class Recognizer:
         except (OSError, ValueError, RuntimeError, TypeError):
             return False
 
+    def _finish_wake(self, phrase: str):
+        viable = (WAKE.fullmatch(phrase) is not None
+                  and self.max_wake_hits >= self.min_wake_hits
+                  and self.wake_voice_samples >= self.min_voice_frames)
+        if viable and self._verify_wake():
+            self._activate()
+        else:
+            if viable:
+                LOG.info('Wake candidate rejected by unrestricted recognizer')
+            self.reset()
+
     def _activate(self):
         self.state = 'command'
         self.arm_time = self.clock()
@@ -268,6 +279,17 @@ class Recognizer:
                 # A fresh sound immediately re-enables recognition.
                 if self.wake_quiet >= 10:
                     if not self.wake_paused:
+                        if self.max_wake_hits >= self.min_wake_hits:
+                            # Some Vosk models do not emit a normal endpoint on
+                            # short wake phrases. Finalize after ~1s of silence
+                            # rather than silently discarding the real wake.
+                            self.history.append(buf)
+                            try:
+                                final = recognized(self.wake.FinalResult(), 'text')
+                            except (OSError, ValueError, RuntimeError):
+                                final = ''
+                            self._finish_wake(final)
+                            return
                         if callable(getattr(self.wake, 'Reset', None)):
                             self.wake.Reset()
                         else:
@@ -295,16 +317,7 @@ class Recognizer:
             elif level >= self.silence_level:
                 self.wake_hits = 0
             if complete:
-                final = phrase
-                viable = (WAKE.fullmatch(final) is not None
-                          and self.max_wake_hits >= self.min_wake_hits
-                          and self.wake_voice_samples >= self.min_voice_frames)
-                if viable and self._verify_wake():
-                    self._activate()
-                else:
-                    if viable:
-                        LOG.info('Wake candidate rejected by unrestricted recognizer')
-                    self.reset()
+                self._finish_wake(phrase)
             return
         # Command mode: wait for actual voice, then natural endpoint or silence.
         level = audio_level(buf)
