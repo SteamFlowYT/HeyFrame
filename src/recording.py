@@ -1,7 +1,7 @@
-"""Local-only, bounded IPC to the existing SteamFlow Recorder dashboard.
+"""Local IPC into Hey Frame's *own* SteamVR dashboard recorder controller.
 
-The recorder dashboard owns start/stop/save of its engine. Never spawn a
-second recorder or manipulate its PID/temporary MP4 files.
+The single Hey Frame dashboard owns the engine. A separate SFRecorder tab
+and sfrecorder.service are not needed. No shell commands or second recorder.
 """
 from __future__ import annotations
 import json
@@ -12,7 +12,7 @@ import socket
 
 def recorder_socket() -> Path:
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
-    return runtime / 'sfrecorder' / 'voice-control.sock'
+    return runtime / 'hey-frame' / 'vr-dashboard.sock'
 
 
 def request(command: str, socket_path: Path | None = None, timeout: float = 1.5) -> str:
@@ -20,7 +20,7 @@ def request(command: str, socket_path: Path | None = None, timeout: float = 1.5)
         raise ValueError('Unsupported recorder command')
     path = socket_path or recorder_socket()
     if not path.is_socket():
-        return 'SteamFlow Recorder is not connected. Update it and open SteamVR.'
+        return 'Hey Frame recorder is not connected. Open SteamVR and check the Hey Frame dashboard service.'
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(timeout)
@@ -32,4 +32,4 @@ def request(command: str, socket_path: Path | None = None, timeout: float = 1.5)
             return 'Recorder did not return a valid status.'
         return reply['message'][:220]
     except (OSError, ValueError, UnicodeError, socket.timeout):
-        return 'Recorder is not responding. Try reopening its SteamVR dashboard service.'
+        return 'Hey Frame recorder dashboard is not responding. Restart hey-frame-dashboard.service.'
