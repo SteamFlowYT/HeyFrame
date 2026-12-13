@@ -111,7 +111,7 @@ class RecorderTests(unittest.TestCase):
     def test_low_disk_requests_clean_stop(self):
         clock=[0.]
         with tempfile.TemporaryDirectory() as td, patch(
-                'embedded_recorder._free_space', side_effect=[2**31, 1000]), patch(
+                'embedded_recorder._free_space', side_effect=[2**31, 1000, 1000]), patch(
                 'embedded_recorder.log_path', return_value=Path(td) / 'rec.log'):
             recorder, proc, _ = self.make_recorder(Path(td))
             recorder.clock=lambda:clock[0]
