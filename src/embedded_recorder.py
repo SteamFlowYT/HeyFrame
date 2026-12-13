@@ -54,6 +54,24 @@ def legacy_dashboard_running() -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
 
+def another_recorder_running() -> bool:
+    """Conservatively prevent two capture processes on the same headset."""
+    try:
+        for folder in Path('/proc').iterdir():
+            if not folder.name.isdigit():
+                continue
+            try:
+                if folder.stat().st_uid != os.getuid():
+                    continue
+                if (folder / 'comm').read_text().strip() == 'sfrecorder':
+                    return True
+            except (OSError, UnicodeError):
+                continue
+    except OSError:
+        pass
+    return False
+
+
 def helper_unlocked(path: Path | None = None) -> bool:
     try:
         return bool(os.getxattr(path or helper_path(), 'security.capability'))
@@ -208,6 +226,8 @@ class IntegratedRecorder:
         if self.legacy_checker():
             return ('The old SFRecorder dashboard is still running. Stop any recording '
                     'and disable sfrecorder.service before using the integrated recorder.')
+        if another_recorder_running():
+            return 'Another recorder engine is already running. Stop it before starting a new capture.'
         if not self.binary.is_file() or not os.access(self.binary, os.X_OK):
             return 'Built-in recorder is missing. Reinstall Hey Frame with recorder support.'
         if not self.helper_check():
